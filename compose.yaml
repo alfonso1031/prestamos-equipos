@@ -1,0 +1,79 @@
+name: prestamos-equipos
+
+services:
+  configurar:
+    image: python:3.12-slim-bookworm
+    command: ["python", "/configuracion.py", "crear"]
+    volumes:
+      - ./configuracion.py:/configuracion.py:ro
+      - secretos:/run/prestamos
+
+  db:
+    image: mariadb:11.4.14
+    environment:
+      MARIADB_DATABASE: prestamos
+      MARIADB_USER: prestamos
+      MARIADB_PASSWORD_FILE: /run/prestamos/mariadb
+      MARIADB_ROOT_PASSWORD_FILE: /run/prestamos/mariadb_root
+    volumes:
+      - datos:/var/lib/mysql
+      - secretos:/run/prestamos:ro
+      - ./esquema.sql:/docker-entrypoint-initdb.d/01-esquema.sql:ro
+    depends_on:
+      configurar:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  api:
+    build: .
+    environment:
+      TZ: America/Guayaquil
+      PRESTAMOS_MODO_DEMO: "1"
+      PRESTAMOS_CLAVE_ANA: ${PRESTAMOS_CLAVE_ANA:?Define PRESTAMOS_CLAVE_ANA en .env}
+      PRESTAMOS_CLAVE_LUIS: ${PRESTAMOS_CLAVE_LUIS:?Define PRESTAMOS_CLAVE_LUIS en .env}
+      OTEL_SERVICE_NAME: prestamos-equipos
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://grafana:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_TRACES_EXPORTER: otlp
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_LOGS_EXPORTER: otlp
+      OTEL_PYTHON_LOGGING_AUTO_INSTRUMENTATION_ENABLED: "true"
+      OTEL_METRIC_EXPORT_INTERVAL: "5000"
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+      OTEL_BLRP_SCHEDULE_DELAY: "1000"
+      OTEL_PYTHON_FASTAPI_EXCLUDED_URLS: "salud,docs,swagger,openapi.json"
+    ports:
+      - "127.0.0.1:8032:8000"
+    volumes:
+      - secretos:/run/prestamos:ro
+    depends_on:
+      db:
+        condition: service_healthy
+      grafana:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/salud', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  grafana:
+    image: grafana/otel-lgtm:0.11.10
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_USERS_VIEWERS_CAN_EDIT: "true"
+      GF_SERVER_ROOT_URL: http://localhost:3032/
+    ports:
+      - "127.0.0.1:3032:3000"
+    volumes:
+      - telemetria:/data
+
+volumes:
+  datos:
+  secretos:
+  telemetria:

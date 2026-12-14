@@ -1,0 +1,7 @@
+.git
+.env
+__pycache__
+*.pyc
+README.md
+GUIA_ESTUDIO.md
+*.pdf
