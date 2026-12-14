@@ -5,7 +5,7 @@ services:
     image: python:3.12-slim-bookworm
     command: ["python", "/configuracion.py", "crear"]
     volumes:
-      - ./configuracion.py:/configuracion.py:ro
+      - ./app/infraestructura/configuracion.py:/configuracion.py:ro
       - secretos:/run/prestamos
 
   db:
@@ -18,7 +18,7 @@ services:
     volumes:
       - datos:/var/lib/mysql
       - secretos:/run/prestamos:ro
-      - ./esquema.sql:/docker-entrypoint-initdb.d/01-esquema.sql:ro
+      - ./db/esquema.sql:/docker-entrypoint-initdb.d/01-esquema.sql:ro
     depends_on:
       configurar:
         condition: service_completed_successfully

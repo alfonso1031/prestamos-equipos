@@ -1,17 +1,12 @@
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
 
 import jwt
-from fastapi import Depends, HTTPException
-from fastapi.security import OAuth2PasswordBearer
 from pwdlib import PasswordHash
 
-from configuracion import USUARIOS, leer, leer_clave_usuario
-from observabilidad import tracer
-from repositorio import conectar
+from app.infraestructura.configuracion import USUARIOS, leer, leer_clave_usuario
+from app.infraestructura.repositorio import conectar
 
 hash_clave = PasswordHash.recommended()
-oauth2 = OAuth2PasswordBearer(tokenUrl="token")
 ALGORITMO = "HS256"
 CLAVE_JWT = leer("jwt")
 
@@ -40,27 +35,22 @@ def inicializar_usuarios():
         conexion.commit()
 
 
-def emitir_token(nombre, clave):
+def emitir_token(nombre, clave) -> str | None:
     with conectar() as conexion, conexion.cursor() as cursor:
         cursor.execute("SELECT id, clave_hash FROM usuarios WHERE nombre = %s", (nombre,))
         usuario = cursor.fetchone()
     if usuario is None or not hash_clave.verify(clave, usuario["clave_hash"]):
-        raise rechazo("Usuario o contraseña incorrectos.")
+        return None
 
     ahora = datetime.now(timezone.utc)
     claims = {"sub": str(usuario["id"]), "iat": ahora, "exp": ahora + timedelta(minutes=45)}
     return jwt.encode(claims, CLAVE_JWT, algorithm=ALGORITMO)
 
 
-def rechazo(detalle):
-    return HTTPException(status_code=401, detail=detalle, headers={"WWW-Authenticate": "Bearer"})
-
-
-def usuario_actual(token: Annotated[str, Depends(oauth2)]) -> int:
-    with tracer.start_as_current_span("autenticacion.verificar_token"):
-        try:
-            datos = jwt.decode(token, CLAVE_JWT, algorithms=[ALGORITMO],
-                               options={"require": ["exp", "sub"]})
-            return int(datos["sub"])
-        except (jwt.InvalidTokenError, ValueError):
-            raise rechazo("Token inválido o vencido.") from None
+def verificar_token(token: str) -> int | None:
+    try:
+        datos = jwt.decode(token, CLAVE_JWT, algorithms=[ALGORITMO],
+                           options={"require": ["exp", "sub"]})
+        return int(datos["sub"])
+    except (jwt.InvalidTokenError, ValueError):
+        return None

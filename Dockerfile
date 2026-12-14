@@ -6,5 +6,6 @@ ADD --checksum=sha256:c57badf459aa6e65cc036b3862d0502a63f9a22546407ffcb0e64f85f8
 RUN mkdir swagger && tar -xzf /tmp/swagger.tgz -C swagger --strip-components=1 \
     package/swagger-ui-bundle.js package/swagger-ui.css package/favicon-32x32.png \
     && rm /tmp/swagger.tgz
-COPY *.py esquema.sql ./
-CMD ["opentelemetry-instrument", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+COPY app ./app
+COPY app/infraestructura/configuracion.py scripts/demo.py ./
+CMD ["opentelemetry-instrument", "uvicorn", "app.presentacion.api:app", "--host", "0.0.0.0", "--port", "8000"]

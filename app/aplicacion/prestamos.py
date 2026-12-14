@@ -2,8 +2,6 @@ from contextlib import AbstractContextManager
 from datetime import date, timedelta
 from typing import Protocol
 
-from observabilidad import tracer
-
 
 class EquipoNoExiste(Exception):
     pass
@@ -55,19 +53,18 @@ class ServicioPrestamos:
 
     # S: aquí se decide si se presta y cuándo vence. El adaptador ejecuta SQL.
     def prestar(self, usuario_id, equipo_id, simular_fallo=False):
-        with tracer.start_as_current_span("prestamo.registrar"):
-            with self.almacen.transaccion() as transaccion:
-                equipo = transaccion.bloquear_equipo(equipo_id)
-                if equipo is None:
-                    raise EquipoNoExiste()
-                if equipo["disponibles"] == 0:
-                    raise SinDisponibilidad()
+        with self.almacen.transaccion() as transaccion:
+            equipo = transaccion.bloquear_equipo(equipo_id)
+            if equipo is None:
+                raise EquipoNoExiste()
+            if equipo["disponibles"] == 0:
+                raise SinDisponibilidad()
 
-                # O: una política registrada para otro tipo no cambia este método.
-                vence = self.plazos[equipo["tipo"]].calcular(date.today())
-                transaccion.descontar(equipo_id)
-                if simular_fallo:
-                    raise FalloDemostracion()
-                prestamo_id = transaccion.registrar(usuario_id, equipo_id, vence)
+            # O: una política registrada para otro tipo no cambia este método.
+            vence = self.plazos[equipo["tipo"]].calcular(date.today())
+            transaccion.descontar(equipo_id)
+            if simular_fallo:
+                raise FalloDemostracion()
+            prestamo_id = transaccion.registrar(usuario_id, equipo_id, vence)
 
         return {"id": prestamo_id, "equipo_id": equipo_id, "vence": vence}

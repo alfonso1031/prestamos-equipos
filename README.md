@@ -1,103 +1,159 @@
 # Préstamos de equipos de laboratorio
 
-API para consultar equipos y registrar préstamos. Cuando dos personas solicitan la última unidad, solo una puede obtenerla. El sistema usa Python, FastAPI, MariaDB con InnoDB, JWT, OpenTelemetry y Grafana.
+El programa permite consultar qué equipos del laboratorio están disponibles. Un estudiante inicia sesión, selecciona un equipo y solicita un préstamo. Si hay stock, el sistema guarda el préstamo, calcula su vencimiento y descuenta una unidad. El estudiante puede consultar sus préstamos. Si dos personas solicitan la última unidad a la vez, la base de datos coordina las solicitudes para que solo se confirme un préstamo.
+
+## Tecnologías usadas
+
+| Tecnología | Para qué se usa |
+|---|---|
+| **Python 3.12, FastAPI y Pydantic** | Implementan la API y validan los datos que recibe. Uvicorn ejecuta el servidor. |
+| **Swagger UI** | Permite probar los endpoints de la API desde el navegador. |
+| **MariaDB 11.4, InnoDB y PyMySQL** | Guardan los usuarios, equipos y préstamos, y ejecutan las transacciones. |
+| **JWT y Argon2id** | PyJWT firma y valida los tokens. Argon2id protege las contraseñas mediante hashes. |
+| **OpenTelemetry y Grafana** | OpenTelemetry envía la telemetría. En Grafana se consultan los logs en Loki, las métricas en Prometheus y las trazas en Tempo. |
+| **Docker y Docker Compose** | Construyen y levantan los componentes, configuran la red y gestionan los volúmenes. |
+
+## Arquitectura por capas
+
+| Capa | Responsabilidad | Código |
+|---|---|---|
+| **Presentación** | Recibe las peticiones HTTP, valida los datos, comprueba la sesión y devuelve códigos de respuesta. Aquí se conectan el servicio y sus adaptadores. | [API](./app/presentacion/api.py) |
+| **Aplicación** | Contiene el caso de uso del préstamo, las reglas de disponibilidad y las políticas de vencimiento. Trabaja con contratos de repositorio y de transacción. | [Servicio y contratos](./app/aplicacion/prestamos.py) |
+| **Infraestructura** | Ejecuta las consultas a MariaDB, administra las credenciales y los JWT, y prepara las señales de observabilidad. | [SQL](./app/infraestructura/repositorio.py) · [Seguridad](./app/infraestructura/seguridad.py) · [Telemetría](./app/infraestructura/observabilidad.py) |
+
+Al ejecutar `POST /prestamos`, la API obtiene el usuario del JWT y llama al servicio. El servicio usa el contrato de transacción para pedir al adaptador que bloquee el equipo, descuente el stock y registre el préstamo. MariaDB confirma o revierte los cambios. La API devuelve el resultado y OpenTelemetry lo relaciona con la solicitud.
+
+```text
+app/
+  presentacion/api.py                 Rutas HTTP y conexión de las capas
+  aplicacion/prestamos.py              Reglas, casos de uso y contratos
+  infraestructura/
+    configuracion.py                  Variables de entorno y claves internas
+    observabilidad.py                 Logs, métricas y trazas
+    repositorio.py                    Consultas y transacciones de MariaDB
+    seguridad.py                      Hashes de contraseñas y JWT
+db/esquema.sql                        Tablas y catálogo inicial
+scripts/demo.py                       Casos reproducibles
+docs/guia_estudio.pdf                 Guía de estudio
+compose.yaml                          Servicios, red y volúmenes
+Dockerfile                            Construcción de la API
+```
 
 ## Requisitos del proyecto
 
 ### Requisitos funcionales
 
-| ID | Funcionalidad | Cómo se usa |
+| ID | Funcionalidad | Endpoint |
 |---|---|---|
-| RF-01 | Iniciar sesión | `POST /token` valida el usuario y la contraseña y entrega un JWT. |
-| RF-02 | Consultar disponibilidad | `GET /equipos` lista los equipos y las unidades disponibles. |
-| RF-03 | Solicitar un préstamo | `POST /prestamos` recibe el ID del equipo. Si el usuario tiene una sesión válida y hay stock, devuelve el préstamo registrado y su vencimiento. |
-| RF-04 | Consultar los préstamos propios | `GET /prestamos/mios` muestra los préstamos y vencimientos del usuario autenticado. |
+| RF-01 | Iniciar sesión y obtener un JWT. | `POST /token` |
+| RF-02 | Consultar el catálogo y la disponibilidad de cada equipo. | `GET /equipos` |
+| RF-03 | Solicitar un préstamo y recibir su fecha de vencimiento. | `POST /prestamos` |
+| RF-04 | Consultar los préstamos propios y sus vencimientos. | `GET /prestamos/mios` |
 
 ### Reglas de negocio
 
 | ID | Regla | Dónde se comprueba |
 |---|---|---|
-| RN-01 | El catálogo se puede consultar sin iniciar sesión. Crear un préstamo y consultar los préstamos propios requieren una sesión válida. Una sesión ausente o inválida recibe `401`. | [Rutas del catálogo y de préstamos](./main.py#L70) · [Verificación del JWT](./seguridad.py#L59) |
-| RN-02 | El préstamo se asigna al usuario identificado por el JWT. El listado personal se filtra con ese mismo identificador. | [Listado y solicitud](./main.py#L75) · [Consulta por usuario](./repositorio.py#L25) |
-| RN-03 | Cada préstamo aprobado corresponde a un equipo y descuenta una unidad. Un equipo inexistente devuelve `404` y un equipo agotado devuelve `409`. | [Validación y descuento](./prestamos.py#L59) · [Respuestas HTTP](./main.py#L88) |
-| RN-04 | El plazo depende del tipo de equipo. El proyector usa un día calendario y el multímetro, tres días calendario, desde la fecha del préstamo. | [Políticas de plazo](./prestamos.py#L39) · [Catálogo inicial](./esquema.sql#L23) |
-| RN-05 | El descuento y el registro del préstamo se confirman juntos. Si falla la operación, se revierten los cambios de esa solicitud. El stock nunca puede ser negativo. | [Transacción](./repositorio.py#L34) · [Restricción de stock](./esquema.sql#L11) |
-| RN-06 | Si dos solicitudes compiten por la última unidad, como máximo se confirma una. Cada préstamo debe referenciar un equipo y un usuario existentes. | [Bloqueo de fila](./repositorio.py#L47) · [Claves foráneas](./esquema.sql#L19) |
+| RN-01 | El catálogo se puede consultar sin iniciar sesión. Crear un préstamo y consultar los préstamos propios requiere una sesión válida. Una sesión ausente o inválida recibe `401`. | [Rutas de equipos](./app/presentacion/api.py#L87) · [Sesión](./app/presentacion/api.py#L33) |
+| RN-02 | El préstamo se asigna al usuario identificado por el JWT. El listado personal se filtra con el mismo identificador. | [Listado y solicitud](./app/presentacion/api.py#L92) · [Consulta por usuario](./app/infraestructura/repositorio.py#L25) |
+| RN-03 | Cada préstamo aprobado descuenta una unidad de un equipo. Si el equipo no existe se devuelve `404`. Si está agotado se devuelve `409`. | [Validación y descuento](./app/aplicacion/prestamos.py#L55) · [Respuestas HTTP](./app/presentacion/api.py#L106) |
+| RN-04 | El plazo depende del tipo de equipo. El proyector usa un día calendario y el multímetro, tres días calendario desde la fecha del préstamo. | [Políticas de plazo](./app/aplicacion/prestamos.py#L38) · [Catálogo inicial](./db/esquema.sql#L23) |
+| RN-05 | El descuento y el registro del préstamo se confirman juntos. Si falla la operación, se revierten sus cambios. El stock debe mantenerse en cero o más. | [Transacción](./app/infraestructura/repositorio.py#L34) · [Restricción de stock](./db/esquema.sql#L11) |
+| RN-06 | Si dos solicitudes compiten por la última unidad, se confirma como máximo una. Cada préstamo referencia un equipo y un usuario existentes. | [Bloqueo de fila](./app/infraestructura/repositorio.py#L47) · [Claves foráneas](./db/esquema.sql#L19) |
 
 ### Requisitos técnicos del examen
 
-| Requisito | Aplicación en el proyecto |
+| Requisito | Cómo se demuestra |
 |---|---|
-| **SOLID** | Los cinco principios se explican en [SOLID en el código](#solid-en-el-código). Los comentarios del código marcan dónde se aplican. |
-| **ACID** | MariaDB con InnoDB permite demostrar atomicidad, consistencia, aislamiento y durabilidad con los [casos de la defensa](#casos). |
-| **Manejo de excepciones** | La API devuelve códigos HTTP según el resultado. La demostración puede provocar un fallo controlado para comprobar el rollback. |
-| **Autenticación** | Las contraseñas se verifican mediante hashes Argon2id. Un JWT válido permite acceder a las operaciones protegidas. |
-| **Observabilidad** | OpenTelemetry envía logs, métricas y trazas. En Grafana se consultan con Loki, Prometheus y Tempo. |
-| **Docker y demostración** | Docker Compose levanta la API, MariaDB y Grafana. Swagger UI y el script de casos permiten demostrar el funcionamiento en vivo. |
+| **SOLID** | Los cinco principios se pueden ubicar en los comentarios y enlaces de [SOLID en el código](#solid-en-el-código). |
+| **ACID** | El caso normal, el fallo controlado, las solicitudes concurrentes y el reinicio de MariaDB permiten comprobar las cuatro propiedades. |
+| **Manejo de excepciones** | La API devuelve respuestas distintas para una sesión inválida, un equipo inexistente, falta de stock y un fallo interno. |
+| **Autenticación** | Las rutas de préstamos validan el JWT y aplican el filtro por usuario. |
+| **Observabilidad** | En Grafana se revisan los logs, métricas y trazas generados por los casos del script. |
+| **Docker y demostración** | Compose levanta el sistema completo. La API se puede probar en Swagger UI y desde el script de casos. |
 
-## Levantar el sistema con Docker
+## Volúmenes de Docker
 
-Las contraseñas de `alison` y `alfonso` están en el `.env` local de la práctica, en `PRESTAMOS_CLAVE_ALISON` y `PRESTAMOS_CLAVE_ALFONSO`. Si partes de otra copia del proyecto, copia `.env.example` a `.env` y asigna una contraseña distinta a cada cuenta. Git ignora el `.env` y Docker lo excluye de la imagen.
+| Volumen | Ruta en el contenedor | Qué conserva |
+|---|---|---|
+| `prestamos-equipos_datos` | `/var/lib/mysql` en MariaDB | El catálogo, el stock, los préstamos y los hashes de las contraseñas. |
+| `prestamos-equipos_secretos` | `/run/prestamos` | Las claves internas de MariaDB y la clave de firma de los JWT, generadas por el servicio `configurar`. |
+| `prestamos-equipos_telemetria` | `/data` en Grafana LGTM | Los datos de observabilidad. Loki guarda sus logs en `/data/loki`. |
 
-Si ya tenías una instalación anterior, renombra `PRESTAMOS_CLAVE_ANA` a `PRESTAMOS_CLAVE_ALISON` y `PRESTAMOS_CLAVE_LUIS` a `PRESTAMOS_CLAVE_ALFONSO`, conservando los valores. Al arrancar, la API cambia los nombres de las cuentas existentes y conserva sus préstamos.
+Las contraseñas de demostración se configuran en el `.env` local. Compose se las pasa a la API y MariaDB guarda sus hashes.
 
-Abre una terminal en esta carpeta y ejecuta el arranque.
+## Paso a paso
 
-```bash
-docker compose up --build --wait
-docker compose ps -a
+### 1. Preparar el proyecto
+
+Con Docker Desktop en marcha, abre PowerShell. Si ya tienes la carpeta del proyecto, abre la terminal allí y empieza con el comando que prepara el `.env`.
+
+```powershell
+git clone https://github.com/alfonso1031/prestamos-equipos.git
+Set-Location prestamos-equipos
+if (-not (Test-Path -LiteralPath '.env')) { Copy-Item .env.example .env }
+notepad .env
 ```
 
-La primera vez Docker descarga las imágenes y construye la API. Para ensayar sin depender de la descarga durante la defensa, haz la primera construcción con anticipación. La API y MariaDB deben aparecer saludables. El servicio `configurar` termina con código 0 después de generar las claves internas de MariaDB y la clave con la que se firman los JWT. Grafana puede tardar unos segundos adicionales en terminar de arrancar.
+Completa `PRESTAMOS_CLAVE_ALISON` y `PRESTAMOS_CLAVE_ALFONSO` con las contraseñas locales de `alison` y `alfonso`. En una instalación anterior que todavía use `PRESTAMOS_CLAVE_ANA` y `PRESTAMOS_CLAVE_LUIS`, renombra esas variables a las nuevas y conserva sus valores. Al arrancar, la API conservará los préstamos de las cuentas al cambiarles el nombre.
 
-- [Swagger UI de la API](http://localhost:8032/docs)
-- [Grafana Explore](http://localhost:3032/explore)
-- [Estado de la API](http://localhost:8032/salud)
+### 2. Levantar y comprobar los servicios
 
-Docker Compose pasa las dos contraseñas a la API. Al arrancar, la API guarda un hash Argon2id en `usuarios.clave_hash`. Si cambias una contraseña en `.env`, ejecuta `docker compose up --wait api` para aplicar el nuevo hash a la misma cuenta y conservar sus préstamos. Puedes iniciar sesión en Swagger UI con cualquiera de las dos cuentas.
+```powershell
+docker compose config --quiet
+docker compose up --build --wait
+docker compose ps -a
+docker volume ls --filter "label=com.docker.compose.project=prestamos-equipos"
+Invoke-RestMethod http://localhost:8032/salud
+```
 
-La base de datos solo es accesible desde la red interna de Compose y los puertos de la API y de Grafana están ligados a localhost. En la demo local puedes consultar Grafana Explore sin iniciar sesión. La telemetría se guarda en el volumen `telemetria`.
+La primera construcción descarga las imágenes y dependencias. La API y MariaDB deben estar saludables. `configurar` termina con código cero cuando prepara las claves internas. La comprobación HTTP devuelve `{"estado":"ok"}`.
 
-## Casos
+### 3. Probar un préstamo en Swagger UI
 
-```bash
+1. Abre [Swagger UI](http://localhost:8032/docs). Ejecuta `GET /equipos` y copia el ID de un equipo que tenga stock.
+2. Abre `POST /prestamos`, pulsa **Try it out** y envía el ID antes de autenticarte. Debe responder `401`.
+3. Pulsa **Authorize** e inicia sesión con `alison` o `alfonso`. Usa la contraseña del `.env` y deja vacíos los campos de cliente.
+4. Ejecuta de nuevo `POST /prestamos`. Con un equipo disponible debe devolver `201`, el ID del préstamo y su vencimiento. Comprueba el registro en `GET /prestamos/mios`.
+
+### 4. Ejecutar los casos del examen
+
+```powershell
 docker compose exec api python demo.py casos
 ```
 
-Cada ejecución agrega equipos de prueba nuevos para que puedas repetir los casos. El comando usa la API real y consulta MariaDB para comprobar el estado final.
+El script crea equipos de prueba para cada ejecución. Muestra el acceso con y sin sesión, el préstamo aprobado, el stock agotado, el equipo inexistente, el rollback y la concurrencia por la última unidad. Copia el ID del préstamo normal y uno de los identificadores de traza que imprime.
 
-| Caso | Evidencia que debes mostrar |
-|---|---|
-| Autenticación y acceso | Petición sin token e inválida devuelven `401`. El usuario con sesión obtiene `201`. El segundo usuario solo ve sus propios préstamos. |
-| Consistencia | Con el stock en cero, la API responde `409`. Se conserva el stock y la cantidad de préstamos. La tabla de equipos usa una restricción de stock y la de préstamos usa claves foráneas. |
-| Excepciones | Un equipo inexistente devuelve `404`. Un fallo controlado devuelve `500` con un mensaje claro y genera un log de error. |
-| Atomicidad | El fallo controlado ocurre después de descontar y antes de insertar el préstamo. El `ROLLBACK` deja una unidad disponible y cero préstamos para ese equipo. |
-| Aislamiento | Dos usuarios intentan prestar la última unidad. El script mantiene bloqueada la fila al iniciar ambas peticiones. Tras liberarla, una obtiene `201`, la otra `409` y queda un solo préstamo. |
-| Durabilidad | Reinicia MariaDB. Conserva el ID que imprimió el caso normal y comprueba que siguen guardados el préstamo confirmado y el stock descontado. |
+### 5. Comprobar la durabilidad
 
-Para el último caso usa el ID de tu ejecución:
+Usa el ID del préstamo normal del paso anterior.
 
-```bash
+```powershell
+$prestamoId = Read-Host 'ID del préstamo normal'
 docker compose restart db
 docker compose up --wait
-docker compose exec api python demo.py durabilidad ID_DEL_PRESTAMO
+docker compose exec api python demo.py durabilidad $prestamoId
 ```
 
-El fallo intencional se activa desde el script local con una opción de demostración. El flujo ordinario usa la misma transacción sin activar ese fallo.
+El script comprueba que el préstamo y el descuento de stock siguen registrados después del reinicio.
 
-## Mostrar las tres señales en Grafana
+### 6. Consultar logs, métricas y trazas
 
-Ejecuta los casos antes de abrir [Explore](http://localhost:3032/explore). Usa los últimos 15 minutos. La exportación de datos es periódica. Si acabas de ejecutar un caso, espera unos segundos y actualiza.
+Puedes revisar la salida de la API desde la terminal.
 
-**Logs.** Elige **Loki**, cambia a **Code** y ejecuta:
+```powershell
+docker compose logs --tail 30 api
+```
+
+Abre [Grafana Explore](http://localhost:3032/explore) y selecciona **Last 15 minutes**. Si acabas de ejecutar los casos, espera unos segundos para que lleguen las señales.
+
+En **Loki**, elige **Code** y ejecuta la consulta. Cada log tiene el equipo, el resultado, la duración y el `trace_id`.
 
 ```logql
 {service_name="prestamos-equipos"} | json | evento="solicitud_prestamo"
 ```
 
-Para ver el rollback solamente, añade `| resultado="rollback_demo"`. El log identifica el equipo, el resultado, la duración y el `trace_id`. Explica qué significan `INFO`, `WARNING` y `ERROR` mirando un préstamo aprobado, uno sin stock y el fallo controlado.
-
-**Métricas.** Elige **Prometheus** y usa una consulta por vez en modo **Code**:
+En **Prometheus**, elige **Code** y ejecuta una consulta a la vez. La primera cuenta operaciones por resultado y la segunda muestra la duración media en milisegundos.
 
 ```promql
 sum by (resultado) (prestamos_operaciones_total)
@@ -108,50 +164,27 @@ sum by (resultado) (prestamos_operaciones_total)
      / sum by (resultado) (prestamos_duracion_seconds_count)
 ```
 
-La primera cuenta las operaciones por resultado y la segunda muestra la duración media en milisegundos desde el inicio de la serie. Mimir se consulta aquí mediante una fuente compatible con Prometheus.
+En **Tempo**, selecciona **TraceID** y pega un ID del script, de Loki o del encabezado `X-Trace-Id` en Swagger UI. La traza muestra la petición HTTP, la validación del token, el registro del préstamo y la transacción en MariaDB.
 
-**Trazas.** Copia el ID que imprimió `demo.py`, el encabezado `X-Trace-Id` de Swagger UI o el campo `trace_id` del log. En **Tempo**, usa **TraceID** y ejecuta la consulta con ese valor. Abre `POST /prestamos`, la verificación del token, `prestamo.registrar` y `mariadb.transaccion`. La traza de la última unidad permite hablar sobre el tiempo de espera por el bloqueo. La traza de un fallo permite identificar la transacción que se revirtió.
+### 7. Detener el entorno
+
+```powershell
+docker compose down
+```
+
+Docker conserva los volúmenes para el siguiente arranque.
 
 ## SOLID en el código
 
-Si abres este README en el editor de VS Code, usa **Ctrl + clic** en un enlace de código para ir al archivo y la línea indicada.
-
-| Principio | Cómo se aplica aquí | Ir al código |
+| Principio | Cómo se aplica | Código |
 |---|---|---|
-| **S · Responsabilidad única** | El servicio decide si el préstamo procede y calcula el vencimiento. El repositorio ejecuta el SQL. La ruta HTTP recibe la solicitud y devuelve el código de respuesta. | [Servicio](./prestamos.py#L56) · [Operaciones SQL](./repositorio.py#L46) · [Ruta HTTP](./main.py#L80) |
-| **O · Abierto/cerrado** | El servicio selecciona la política a partir del tipo del equipo. Para agregar un plazo, se implementa y registra otra política. El flujo de `prestar()` sigue igual. | [Selección de política](./prestamos.py#L66) · [Registro de políticas](./main.py#L24) |
-| **L · Sustitución de Liskov** | `PlazoCorto` y `PlazoExtendido` aceptan una fecha y devuelven una fecha posterior. Ambas cumplen lo que el servicio espera de `PoliticaPlazo`, aunque calculen fechas diferentes. | [Contrato de plazo](./prestamos.py#L35) · [Dos implementaciones](./prestamos.py#L39) |
-| **I · Segregación de interfaces** | `CatalogoEquipos` expone solo la consulta que necesita el catálogo. `AlmacenPrestamos` ofrece una transacción con las operaciones de bloqueo, descuento y registro que necesita el préstamo. | [Contratos separados](./prestamos.py#L20) · [Uso del catálogo](./main.py#L70) |
-| **D · Inversión de dependencias** | `ServicioPrestamos` recibe un `AlmacenPrestamos`. En el arranque, `main.py` construye el repositorio de MariaDB y lo entrega al servicio. | [Constructor del servicio](./prestamos.py#L50) · [Conexión con MariaDB](./main.py#L22) |
-
-Para explicar los demás requisitos, abre la [transacción ACID](./repositorio.py#L34), la [emisión del JWT](./seguridad.py#L43) y su [verificación](./seguridad.py#L59), el [manejo de excepciones](./main.py#L88) y la [generación de telemetría](./observabilidad.py#L19).
+| **S · Responsabilidad única** | El servicio decide si procede el préstamo. El repositorio ejecuta el SQL y la API traduce el resultado a HTTP. | [Servicio](./app/aplicacion/prestamos.py#L54) · [SQL](./app/infraestructura/repositorio.py#L46) · [Ruta HTTP](./app/presentacion/api.py#L97) |
+| **O · Abierto/cerrado** | Se puede agregar una política de plazo y registrarla para otro tipo de equipo sin cambiar el flujo de `prestar()`. | [Selección de política](./app/aplicacion/prestamos.py#L63) · [Registro de políticas](./app/presentacion/api.py#L24) |
+| **L · Sustitución de Liskov** | Las dos políticas de plazo reciben una fecha y devuelven una posterior. El servicio puede usar cualquiera bajo el mismo contrato. | [Contrato](./app/aplicacion/prestamos.py#L33) · [Políticas](./app/aplicacion/prestamos.py#L38) |
+| **I · Segregación de interfaces** | El catálogo usa una interfaz de lectura. El préstamo usa un contrato separado con las operaciones de la transacción. | [Contratos](./app/aplicacion/prestamos.py#L18) · [Consumo del catálogo](./app/presentacion/api.py#L87) |
+| **D · Inversión de dependencias** | El servicio recibe el contrato `AlmacenPrestamos`. La capa de presentación crea el adaptador de MariaDB y lo pasa al servicio. | [Constructor](./app/aplicacion/prestamos.py#L49) · [Conexión de las capas](./app/presentacion/api.py#L22) |
 
 ## Preguntas para la defensa
 
-### 1. Alison bloquea la última unidad y falla justo después de descontarla. Alfonso ya espera por ese equipo. Si su solicitud no agota el tiempo de espera, ¿qué recibe cada uno y cómo queda la base?
-
-**Respuesta.** Alison recibe `500`. El rollback devuelve la unidad y libera el bloqueo. Alfonso adquiere el bloqueo, lee que vuelve a haber una unidad y puede confirmar su préstamo con `201`. El stock final es cero y solo queda el préstamo de Alfonso. La atomicidad revierte el cambio de Alison. El aislamiento hace que Alfonso lea la fila después de que termine la transacción de Alison. [Punto del fallo](./prestamos.py#L68) · [Rollback](./repositorio.py#L34) · [Bloqueo de fila](./repositorio.py#L47)
-
-### 2. El laboratorio añade equipos de audio con un préstamo de dos días. ¿Cómo los incorporas sin modificar `prestar()` y por qué una política que devuelve la fecha de inicio incumpliría SOLID aunque devuelva un `date`?
-
-**Respuesta.** Se implementa una política que añade dos días, se registra para el tipo `audio` en `main.py` y se usa ese tipo al cargar los equipos. Eso aplica abierto/cerrado porque `prestar()` sigue llamando al mismo contrato. Devolver la fecha de inicio rompe la expectativa de que el vencimiento sea posterior y, por tanto, incumple la sustitución de Liskov. La anotación `date` describe el tipo del valor y el código actual no comprueba por separado que la fecha sea posterior. [Registro de políticas](./main.py#L24) · [Contrato y políticas](./prestamos.py#L35) · [Cálculo de vencimiento](./prestamos.py#L66)
-
-## Guion de defensa para 15 minutos
-
-| Minutos | Qué mostrar |
-|---|---|
-| 0 a 1 | Explica el problema de la última unidad y los cuatro requisitos funcionales. |
-| 1 a 3 | Muestra `compose.yaml`, levanta el sistema y verifica los contenedores. |
-| 3 a 6 | Abre Swagger UI, demuestra `401`, inicia sesión y muestra un acceso válido. |
-| 6 a 10 | Ejecuta los casos, explica el bloqueo y demuestra durabilidad con el reinicio de MariaDB. |
-| 10 a 12 | Abre el log, la métrica y la traza en Grafana. |
-| 12 a 15 | Explica los comentarios SOLID y enseña dónde ocurre la transacción y cómo se verifica el JWT. |
-
-Para cerrar el entorno ejecuta `docker compose down`. El volumen de MariaDB conserva los préstamos confirmados y las contraseñas de prueba quedan en `.env` entre ensayos. Cuando toque entregar, el aula virtual recibe el enlace al repositorio que contiene este README y los archivos de ejecución.
-
-## Documentación de apoyo
-
-- [Swagger UI y OpenAPI en FastAPI](https://fastapi.tiangolo.com/tutorial/first-steps/)
-- [Autenticación con JWT en FastAPI](https://fastapi.tiangolo.com/tutorial/security/oauth2-jwt/)
-- [Transacciones y bloqueo de filas en MariaDB](https://mariadb.com/docs/server/reference/sql-statements/data-manipulation/selecting-data/for-update)
-- [Grafana con OpenTelemetry en Docker](https://grafana.com/docs/opentelemetry/docker-lgtm/)
+1. Alison bloquea la última unidad y la operación falla justo después de descontarla. Alfonso ya espera por ese equipo. Si su solicitud no agota el tiempo de espera, ¿qué recibe cada uno y cómo queda la base?
+2. El laboratorio incorpora equipos de audio con un plazo de dos días. ¿Cómo los agregarías sin modificar `prestar()`? ¿Qué principio se incumpliría si la nueva política devolviera la fecha de inicio aunque siguiera devolviendo un `date`?

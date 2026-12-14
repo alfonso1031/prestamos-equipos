@@ -4,25 +4,40 @@ from contextlib import asynccontextmanager
 from time import perf_counter
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Response
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import JSONResponse, RedirectResponse
-from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, PositiveInt
 
-from observabilidad import id_traza, registrar_resultado
-from prestamos import (
+from app.aplicacion.prestamos import (
     CatalogoEquipos, EquipoNoExiste, FalloDemostracion, PlazoCorto,
     PlazoExtendido, ServicioPrestamos, SinDisponibilidad,
 )
-from repositorio import RepositorioMariaDB, conectar
-from seguridad import emitir_token, inicializar_usuarios, usuario_actual
+from app.infraestructura.observabilidad import id_traza, registrar_resultado, tracer
+from app.infraestructura.repositorio import RepositorioMariaDB, conectar
+from app.infraestructura.seguridad import emitir_token, inicializar_usuarios, verificar_token
 
 repositorio = RepositorioMariaDB()
 catalogo: CatalogoEquipos = repositorio
 servicio = ServicioPrestamos(repositorio, {"corto": PlazoCorto(), "extendido": PlazoExtendido()})
 modo_demo = os.getenv("PRESTAMOS_MODO_DEMO") == "1"
+oauth2 = OAuth2PasswordBearer(tokenUrl="token")
+
+
+def rechazo(detalle):
+    return HTTPException(status_code=401, detail=detalle, headers={"WWW-Authenticate": "Bearer"})
+
+
+def usuario_actual(token: Annotated[str, Depends(oauth2)]) -> int:
+    with tracer.start_as_current_span("autenticacion.verificar_token"):
+        usuario = verificar_token(token)
+        if usuario is None:
+            raise rechazo("Token inválido o vencido.")
+        return usuario
+
+
 Usuario = Annotated[int, Depends(usuario_actual)]
 
 
@@ -64,6 +79,8 @@ def salud():
 @app.post("/token", tags=["Sesión"])
 def iniciar_sesion(formulario: Annotated[OAuth2PasswordRequestForm, Depends()]):
     token = emitir_token(formulario.username, formulario.password)
+    if token is None:
+        raise rechazo("Usuario o contraseña incorrectos.")
     return {"access_token": token, "token_type": "bearer"}
 
 
@@ -84,7 +101,8 @@ def crear_prestamo(solicitud: SolicitudPrestamo, usuario: Usuario, respuesta: Re
     inicio = perf_counter()
     estado, resultado, nivel = 201, "aprobado", logging.INFO
     try:
-        datos = servicio.prestar(usuario, equipo_id, modo_demo and x_demo_fallo == "rollback")
+        with tracer.start_as_current_span("prestamo.registrar"):
+            datos = servicio.prestar(usuario, equipo_id, modo_demo and x_demo_fallo == "rollback")
     except EquipoNoExiste:
         estado, resultado, nivel = 404, "equipo_inexistente", logging.WARNING
         datos = {"detail": "No existe el equipo solicitado."}

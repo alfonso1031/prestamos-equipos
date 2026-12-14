@@ -3,8 +3,8 @@ from contextlib import contextmanager
 import pymysql
 from pymysql.cursors import DictCursor
 
-from configuracion import leer
-from observabilidad import tracer
+from app.infraestructura.configuracion import leer
+from app.infraestructura.observabilidad import tracer
 
 
 def conectar():

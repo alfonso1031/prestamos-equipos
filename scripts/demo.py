@@ -9,8 +9,8 @@ from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from configuracion import leer_clave_usuario
-from repositorio import conectar
+from app.infraestructura.configuracion import leer_clave_usuario
+from app.infraestructura.repositorio import conectar
 
 API = "http://localhost:8000"
 
