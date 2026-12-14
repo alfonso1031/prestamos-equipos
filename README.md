@@ -78,9 +78,30 @@ Dockerfile                            Construcción de la API
 |---|---|---|
 | `prestamos-equipos_datos` | `/var/lib/mysql` en MariaDB | El catálogo, el stock, los préstamos y los hashes de las contraseñas. |
 | `prestamos-equipos_secretos` | `/run/prestamos` | Las claves internas de MariaDB y la clave de firma de los JWT, generadas por el servicio `configurar`. |
-| `prestamos-equipos_telemetria` | `/data` en Grafana LGTM | Los datos de observabilidad. Loki guarda sus logs en `/data/loki`. |
+| `prestamos-equipos_telemetria` | `/data` en Grafana LGTM | Los datos de observabilidad. Loki guarda los logs bajo `/data/loki` y Tempo guarda las trazas bajo `/data/tempo`. |
 
 Las contraseñas de demostración se configuran en el `.env` local. Compose se las pasa a la API y MariaDB guarda sus hashes.
+
+## Cómo funcionan Grafana, Loki y Tempo
+
+La API genera eventos, métricas y trazas de las operaciones. OpenTelemetry recoge esas señales y las envía al colector que funciona dentro del contenedor `grafana`.
+
+| Componente | Función en la práctica |
+|---|---|
+| **Grafana** | Proporciona la pantalla **Explore** para consultar las tres señales. |
+| **Loki** | Recibe y guarda los logs. En cada registro del préstamo se puede consultar el equipo, el resultado, la duración y el identificador de la traza. |
+| **Prometheus** | Guarda las métricas y permite consultar, por ejemplo, cuántas operaciones hubo y cuánto tardaron. |
+| **Tempo** | Recibe y guarda las trazas. Una traza muestra los pasos y la duración de una solicitud. |
+
+En esta configuración, Loki, Prometheus y Tempo funcionan junto con Grafana en la imagen `grafana/otel-lgtm`. Los logs de Loki se guardan bajo `/data/loki` y las trazas de Tempo en `/data/tempo`, incluidos los bloques en `/data/tempo/blocks` y el registro temporal en `/data/tempo/wal`. La ruta `/data` está dentro del volumen de Docker `prestamos-equipos_telemetria`, que conserva estos datos al reiniciar o recrear el contenedor.
+
+Para ver las señales se usa Grafana. Después de abrir un enlace, pulsa **Run query** si la vista no muestra resultados.
+
+- [Abrir logs en Loki](http://localhost:3032/goto/aNK-AjzdR?orgId=1).
+- [Abrir métricas en Prometheus](http://localhost:3032/goto/g5o-0CkdR?orgId=1).
+- [Abrir trazas en Tempo](http://localhost:3032/goto/3c--0jkOR?orgId=1).
+
+Los enlaces directos fueron creados en la instancia local de esta práctica. En otra instalación, abre [Grafana Explore](http://localhost:3032/explore) y sigue las consultas del paso 6.
 
 ## Paso a paso
 
