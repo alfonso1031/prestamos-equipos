@@ -98,31 +98,32 @@ def ultima_unidad(equipo_id, tokens):
 def casos():
     equipo = equipo_de_prueba("préstamo normal", 1)
     verificar(prestar(equipo)[0] == 401, "una petición sin token debe devolver 401")
-    ana, luis = entrar("ana"), entrar("luis")
+    token_alison = entrar("alison")
+    token_alfonso = entrar("alfonso")
     verificar(prestar(equipo, "token-invalido")[0] == 401, "un token inválido debe devolver 401")
-    estado, prestamo, traza = prestar(equipo, ana)
+    estado, prestamo, traza = prestar(equipo, token_alison)
     verificar(estado == 201 and estado_equipo(equipo) == (0, 1), "guardar y descontar en el caso normal")
     verificar(prestamo["vence"] == str(date.today() + timedelta(days=1)), "aplicar plazo de un día")
     verificar(traza and int(traza, 16) != 0, "la solicitud debe producir una traza")
-    estado, lista, _ = consultar("/prestamos/mios", token=luis)
+    estado, lista, _ = consultar("/prestamos/mios", token=token_alfonso)
     verificar(estado == 200 and prestamo["id"] not in [p["id"] for p in lista],
               "cada usuario solo ve sus préstamos")
     print("OK autenticación y préstamo: 401 sin token, 401 token inválido, 201 con sesión.")
     print(f"   Préstamo {prestamo['id']} guardado, stock 0 y traza {traza}.")
 
-    estado, _, _ = prestar(equipo, ana)
+    estado, _, _ = prestar(equipo, token_alison)
     verificar(estado == 409 and estado_equipo(equipo) == (0, 1), "no prestar con stock 0")
-    verificar(prestar(2147483647, ana)[0] == 404, "devolver 404 para un equipo inexistente")
+    verificar(prestar(2147483647, token_alison)[0] == 404, "devolver 404 para un equipo inexistente")
     print("OK consistencia y excepciones: 409 sin stock y 404 para equipo inexistente.")
 
     equipo = equipo_de_prueba("rollback", 1)
-    estado, _, traza_error = prestar(equipo, ana, fallo=True)
+    estado, _, traza_error = prestar(equipo, token_alison, fallo=True)
     verificar(estado == 500 and estado_equipo(equipo) == (1, 0),
               "el fallo posterior al descuento debe restaurar stock y dejar cero préstamos")
     print(f"OK atomicidad: 500, stock restaurado a 1, cero préstamos. Traza {traza_error}.")
 
     equipo = equipo_de_prueba("última unidad", 1, tipo="extendido")
-    resultados = ultima_unidad(equipo, (ana, luis))
+    resultados = ultima_unidad(equipo, (token_alison, token_alfonso))
     verificar(sorted(r[0] for r in resultados) == [201, 409] and estado_equipo(equipo) == (0, 1),
               "solo un préstamo concurrente puede usar la última unidad")
     aprobado = next(datos for estado, datos, _ in resultados if estado == 201)
@@ -133,7 +134,7 @@ def casos():
 
 
 def durabilidad(prestamo_id):
-    token = entrar("ana")
+    token = entrar("alison")
     estado, lista, _ = consultar("/prestamos/mios", token=token)
     prestamo = next((p for p in lista if p["id"] == prestamo_id), None)
     verificar(estado == 200 and prestamo is not None, "el préstamo confirmado sigue registrado")

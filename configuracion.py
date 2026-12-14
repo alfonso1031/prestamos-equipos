@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 DIRECTORIO = Path("/run/prestamos")
-USUARIOS = ("ana", "luis")
+USUARIOS = ("alison", "alfonso")
 
 
 def leer(nombre):

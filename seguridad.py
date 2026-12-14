@@ -18,6 +18,11 @@ CLAVE_JWT = leer("jwt")
 
 def inicializar_usuarios():
     with conectar() as conexion, conexion.cursor() as cursor:
+        # Conserva los identificadores que referencian los préstamos existentes.
+        cursor.executemany(
+            "UPDATE usuarios SET nombre = %s WHERE nombre = %s",
+            (("alison", "ana"), ("alfonso", "luis")),
+        )
         for usuario in USUARIOS:
             clave = leer_clave_usuario(usuario)
             cursor.execute("SELECT id, clave_hash FROM usuarios WHERE nombre = %s", (usuario,))
