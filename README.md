@@ -2,14 +2,38 @@
 
 API para consultar equipos y registrar préstamos. Cuando dos personas solicitan la última unidad, solo una puede obtenerla. El sistema usa Python, FastAPI, MariaDB con InnoDB, JWT, OpenTelemetry y Grafana.
 
-## Requisitos funcionales
+## Requisitos del proyecto
 
-1. Iniciar sesión con uno de los usuarios de demostración.
-2. Consultar el catálogo y la disponibilidad de cada equipo.
-3. Solicitar un préstamo estando autenticado. Si hay stock, se guarda el préstamo y se descuenta una unidad en la misma transacción.
-4. Consultar los préstamos propios y su fecha de vencimiento.
+### Requisitos funcionales
 
-El proyector usa un plazo de un día y el multímetro, de tres días. El catálogo permite mostrar diferentes políticas de plazo con la misma API.
+| ID | Funcionalidad | Cómo se usa |
+|---|---|---|
+| RF-01 | Iniciar sesión | `POST /token` valida el usuario y la contraseña y entrega un JWT. |
+| RF-02 | Consultar disponibilidad | `GET /equipos` lista los equipos y las unidades disponibles. |
+| RF-03 | Solicitar un préstamo | `POST /prestamos` recibe el ID del equipo. Si el usuario tiene una sesión válida y hay stock, devuelve el préstamo registrado y su vencimiento. |
+| RF-04 | Consultar los préstamos propios | `GET /prestamos/mios` muestra los préstamos y vencimientos del usuario autenticado. |
+
+### Reglas de negocio
+
+| ID | Regla | Dónde se comprueba |
+|---|---|---|
+| RN-01 | El catálogo se puede consultar sin iniciar sesión. Crear un préstamo y consultar los préstamos propios requieren una sesión válida. Una sesión ausente o inválida recibe `401`. | [Rutas del catálogo y de préstamos](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L70) · [Verificación del JWT](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/seguridad.py#L54) |
+| RN-02 | El préstamo se asigna al usuario identificado por el JWT. El listado personal se filtra con ese mismo identificador. | [Listado y solicitud](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L75) · [Consulta por usuario](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L25) |
+| RN-03 | Cada préstamo aprobado corresponde a un equipo y descuenta una unidad. Un equipo inexistente devuelve `404` y un equipo agotado devuelve `409`. | [Validación y descuento](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L59) · [Respuestas HTTP](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L88) |
+| RN-04 | El plazo depende del tipo de equipo. El proyector usa un día calendario y el multímetro, tres días calendario, desde la fecha del préstamo. | [Políticas de plazo](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L39) · [Catálogo inicial](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/esquema.sql#L23) |
+| RN-05 | El descuento y el registro del préstamo se confirman juntos. Si falla la operación, se revierten los cambios de esa solicitud. El stock nunca puede ser negativo. | [Transacción](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L34) · [Restricción de stock](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/esquema.sql#L11) |
+| RN-06 | Si dos solicitudes compiten por la última unidad, como máximo se confirma una. Cada préstamo debe referenciar un equipo y un usuario existentes. | [Bloqueo de fila](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L47) · [Claves foráneas](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/esquema.sql#L19) |
+
+### Requisitos técnicos del examen
+
+| Requisito | Aplicación en el proyecto |
+|---|---|
+| **SOLID** | Los cinco principios se explican en [SOLID en el código](#solid-en-el-código). Los comentarios del código marcan dónde se aplican. |
+| **ACID** | MariaDB con InnoDB permite demostrar atomicidad, consistencia, aislamiento y durabilidad con los [casos de la defensa](#casos). |
+| **Manejo de excepciones** | La API devuelve códigos HTTP según el resultado. La demostración puede provocar un fallo controlado para comprobar el rollback. |
+| **Autenticación** | Las contraseñas se verifican mediante hashes Argon2id. Un JWT válido permite acceder a las operaciones protegidas. |
+| **Observabilidad** | OpenTelemetry envía logs, métricas y trazas. En Grafana se consultan con Loki, Prometheus y Tempo. |
+| **Docker y demostración** | Docker Compose levanta la API, MariaDB y Grafana. Swagger UI y el script de casos permiten demostrar el funcionamiento en vivo. |
 
 ## Levantar el sistema con Docker
 
@@ -86,18 +110,27 @@ La primera cuenta las operaciones por resultado y la segunda muestra la duració
 
 **Trazas.** Copia el ID que imprimió `demo.py`, el encabezado `X-Trace-Id` de Swagger UI o el campo `trace_id` del log. En **Tempo**, usa **TraceID** y ejecuta la consulta con ese valor. Abre `POST /prestamos`, la verificación del token, `prestamo.registrar` y `mariadb.transaccion`. La traza de la última unidad permite hablar sobre el tiempo de espera por el bloqueo. La traza de un fallo permite identificar la transacción que se revirtió.
 
-## Dónde está cada concepto en el código
+## SOLID en el código
 
-| Concepto | Archivo y explicación |
-|---|---|
-| **S. Responsabilidad única** | `prestamos.py` decide si se puede prestar. `repositorio.py` ejecuta SQL. `main.py` convierte el resultado a HTTP. |
-| **O. Abierto/cerrado** | `ServicioPrestamos` recibe sus políticas. Una política nueva se registra al construir el servicio en `main.py`. El método `prestar` conserva su flujo. |
-| **L. Sustitución de Liskov** | `PlazoCorto` y `PlazoExtendido` aceptan una fecha y devuelven una posterior. El servicio puede utilizar cualquiera con el mismo contrato. |
-| **I. Segregación de interfaces** | `CatalogoEquipos` solo expone lectura. `AlmacenPrestamos` ofrece una transacción al servicio que escribe. |
-| **D. Inversión de dependencias** | El servicio depende del contrato `AlmacenPrestamos`. `main.py` le entrega `RepositorioMariaDB` como implementación. |
-| **ACID** | `prestamos.py` agrupa las dos escrituras. `repositorio.py` encapsula el bloqueo, `COMMIT` y `ROLLBACK`. `esquema.sql` contiene las restricciones. |
-| **Autenticación y errores** | `seguridad.py` verifica la contraseña y el JWT. `main.py` convierte los fallos a respuestas HTTP. |
-| **Observabilidad** | `observabilidad.py` registra eventos, cuenta préstamos y mide duración. OpenTelemetry exporta las señales al contenedor de Grafana. |
+| Principio | Cómo se aplica aquí | Ir al código |
+|---|---|---|
+| **S · Responsabilidad única** | El servicio decide si el préstamo procede y calcula el vencimiento. El repositorio ejecuta el SQL. La ruta HTTP recibe la solicitud y devuelve el código de respuesta. | [Servicio](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L56) · [Operaciones SQL](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L46) · [Ruta HTTP](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L80) |
+| **O · Abierto/cerrado** | El servicio selecciona la política a partir del tipo del equipo. Para agregar un plazo, se implementa y registra otra política. El flujo de `prestar()` sigue igual. | [Selección de política](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L66) · [Registro de políticas](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L24) |
+| **L · Sustitución de Liskov** | `PlazoCorto` y `PlazoExtendido` aceptan una fecha y devuelven una fecha posterior. Ambas cumplen lo que el servicio espera de `PoliticaPlazo`, aunque calculen fechas diferentes. | [Contrato de plazo](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L35) · [Dos implementaciones](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L39) |
+| **I · Segregación de interfaces** | `CatalogoEquipos` expone solo la consulta que necesita el catálogo. `AlmacenPrestamos` ofrece una transacción con las operaciones de bloqueo, descuento y registro que necesita el préstamo. | [Contratos separados](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L20) · [Uso del catálogo](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L70) |
+| **D · Inversión de dependencias** | `ServicioPrestamos` recibe un `AlmacenPrestamos`. En el arranque, `main.py` construye el repositorio de MariaDB y lo entrega al servicio. | [Constructor del servicio](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L50) · [Conexión con MariaDB](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L22) |
+
+Para explicar los demás requisitos, abre la [transacción ACID](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L34), la [emisión del JWT](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/seguridad.py#L38) y su [verificación](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/seguridad.py#L54), el [manejo de excepciones](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L88) y la [generación de telemetría](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/observabilidad.py#L19).
+
+## Preguntas para la defensa
+
+### 1. Ana bloquea la última unidad y falla justo después de descontarla. Luis ya espera por ese equipo. Si su solicitud no agota el tiempo de espera, ¿qué recibe cada uno y cómo queda la base?
+
+**Respuesta.** Ana recibe `500`. El rollback devuelve la unidad y libera el bloqueo. Luis adquiere el bloqueo, lee que vuelve a haber una unidad y puede confirmar su préstamo con `201`. El stock final es cero y solo queda el préstamo de Luis. La atomicidad revierte el cambio de Ana. El aislamiento hace que Luis lea la fila después de que termine la transacción de Ana. [Punto del fallo](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L68) · [Rollback](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L34) · [Bloqueo de fila](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/repositorio.py#L47)
+
+### 2. El laboratorio añade equipos de audio con un préstamo de dos días. ¿Cómo los incorporas sin modificar `prestar()` y por qué una política que devuelve la fecha de inicio incumpliría SOLID aunque devuelva un `date`?
+
+**Respuesta.** Se implementa una política que añade dos días, se registra para el tipo `audio` en `main.py` y se usa ese tipo al cargar los equipos. Eso aplica abierto/cerrado porque `prestar()` sigue llamando al mismo contrato. Devolver la fecha de inicio rompe la expectativa de que el vencimiento sea posterior y, por tanto, incumple la sustitución de Liskov. La anotación `date` describe el tipo del valor y el código actual no comprueba por separado que la fecha sea posterior. [Registro de políticas](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/main.py#L24) · [Contrato y políticas](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L35) · [Cálculo de vencimiento](https://github.com/alfonso1031/prestamos-equipos/blob/d340aebad6c74bcbc087792c2524e93219eb49e0/prestamos.py#L66)
 
 ## Guion de defensa para 15 minutos
 
